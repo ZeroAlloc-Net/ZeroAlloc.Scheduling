@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.3](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/compare/v3.0.2...v3.0.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* depend on ZeroAlloc.ORM 2.17.3 and AdoNet.Async.Adapters 1.6.2 in Scheduling.Orm ([#629](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/issues/629)) ([c9bbc8e](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/commit/c9bbc8ea707de4d22361efeb79f89311b531068e))
+
 ## [3.0.2](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/compare/v3.0.1...v3.0.2) (2026-11-23)
 
 
