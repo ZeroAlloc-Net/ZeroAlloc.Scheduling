@@ -29,21 +29,20 @@ jobs:
           global-json-file: global.json
           dotnet-version: 10.0.x
 
-      - name: Restore tools
-        run: dotnet tool restore
-
-      - name: Run GitVersion
-        id: gitversion
+      # The version comes from the release-please manifest plus a CI prerelease suffix, so the
+      # build never claims the MSBuild default 1.0.0. Releases are built by publish-from-manifest.yml.
+      - name: Compute CI version
+        id: ver
         run: |
-          VERSION=$(dotnet gitversion /showvariable SemVer)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Package version: $VERSION"
+          base=$(jq -r '."."' .release-please-manifest.json)
+          echo "version=${base}-ci.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Package version: ${base}-ci.${GITHUB_RUN_NUMBER}"
 
       - name: Restore
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --no-restore -c Release -p:Version=${{ steps.gitversion.outputs.version }}
+        run: dotnet build --no-restore -c Release -p:Version=${{ steps.ver.outputs.version }}
 
       # --collect "XPlat Code Coverage" makes vstest load coverlet's in-proc collector,
       # which writes every module's hits when the test session ends. With the runsettings
@@ -70,7 +69,7 @@ jobs:
 
       - name: Pack (verify)
         env:
-          VERSION: ${{ steps.gitversion.outputs.version }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p ./artifacts
