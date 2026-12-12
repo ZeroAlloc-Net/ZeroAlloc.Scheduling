@@ -10,7 +10,10 @@
     <PackageReference Include="AwesomeAssertions" Version="9.6.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" Condition="'$(TargetFramework)' != 'net11.0'" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
-    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.50.3" />
+    <!-- CVE-2025-6965: Microsoft.Data.Sqlite 10.0.x brings the vulnerable SQLitePCLRaw 2.1.x native
+         binary, so pin it on net10.0. 11.x takes a patched one from the SQLite package, and a second
+         provider there would duplicate e_sqlite3. -->
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.50.3" Condition="'$(TargetFramework)' != 'net11.0'" />
     <PackageReference Include="AdoNet.Async.Adapters" Version="2.0.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" Condition="'$(TargetFramework)' != 'net11.0'" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" Condition="'$(TargetFramework)' == 'net11.0'" />
