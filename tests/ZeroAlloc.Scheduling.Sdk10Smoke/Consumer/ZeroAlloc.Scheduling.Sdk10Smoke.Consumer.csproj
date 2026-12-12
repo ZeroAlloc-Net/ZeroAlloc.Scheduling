@@ -48,7 +48,7 @@
     <PackageReference Include="ZeroAlloc.Scheduling.Telemetry" Version="[$(ZeroAllocSchedulingVersion)]" />
     <PackageReference Include="ZeroAlloc.Scheduling.Dashboard" Version="[$(ZeroAllocSchedulingVersion)]" />
     <PackageReference Include="ZeroAlloc.Scheduling.Dashboard.Blazor" Version="[$(ZeroAllocSchedulingVersion)]" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.1*" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.1*" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.*" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.*" />
   </ItemGroup>
 </Project>
