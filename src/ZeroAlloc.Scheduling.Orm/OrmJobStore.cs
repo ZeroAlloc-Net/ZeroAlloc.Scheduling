@@ -165,8 +165,15 @@ public sealed class OrmJobStore : IJobStore
         int maxAttempts,
         CancellationToken ct)
     {
-        var existing = await _repo.GetAsync(id.Value, ct).ConfigureAwait(false);
-        if (existing is null) return;
+        // The row is read only for the successor, which copies its type and payload. A one-off job
+        // has none, so its completion is the single UPDATE, which also finds a missing row: it
+        // updates nothing.
+        JobRow? existing = null;
+        if (nextRunAt.HasValue)
+        {
+            existing = await _repo.GetAsync(id.Value, ct).ConfigureAwait(false);
+            if (existing is null) return;
+        }
 
         var completedAt = DateTimeOffset.UtcNow;
         // The token is released only once the method has done its writes: should one throw,
@@ -185,19 +192,19 @@ public sealed class OrmJobStore : IJobStore
             return;
         }
 
-        if (nextRunAt.HasValue && cronExpression is not null)
+        if (existing is not null && cronExpression is not null)
         {
             // Skips the insert when another live run exists, which the unique index
             // would otherwise reject.
             await _dialectQueries.InsertRecurringAsync(
                 JobId.New().Value, existing.TypeName, existing.Payload, (int)JobStatus.Pending,
-                maxAttempts, nextRunAt.Value, cronExpression, ct).ConfigureAwait(false);
+                maxAttempts, nextRunAt!.Value, cronExpression, ct).ConfigureAwait(false);
         }
-        else if (nextRunAt.HasValue)
+        else if (existing is not null)
         {
             await _repo.InsertAsync(
                 JobId.New().Value, existing.TypeName, existing.Payload, (int)JobStatus.Pending,
-                maxAttempts, nextRunAt.Value, cronExpression, ct).ConfigureAwait(false);
+                maxAttempts, nextRunAt!.Value, cronExpression, ct).ConfigureAwait(false);
         }
 
         _claims?.Remove(id.Value);
