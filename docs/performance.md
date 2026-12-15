@@ -21,12 +21,12 @@ The worker polls the store once per `PollingInterval` and runs each claimed job 
 | Executor lookup | per job | 0. One dictionary lookup on the job's type name, built once when the worker starts |
 | `JobContext` | per job | 1 object, 64 B on x64. It is handed to the job, which may keep it, so it is not pooled |
 | Payload deserialisation (`IJobSerializer`) | per job | What the format's serializer allocates for the job, and nothing on top. A struct job is not boxed |
-| Executor and job `ExecuteAsync` | per job | 0 when the job completes synchronously; an async state machine when it awaits |
+| Executor and job `ExecuteAsync` | per job | The generated executor forwards the job's own task, so it adds 0 even when the job is still pending, which a test pins; before it added a 136 B state machine box per pending run. The job's own `async` method allocates its state machine when it awaits |
 | Metrics and the `scheduling.job` activity | per job | 0 with no listener attached. With a meter listener, the `job.attempt` tag reuses a cached boxed value for attempts below 16 |
 | Next run of a recurring job | per job | 0. Each distinct cron expression is parsed once and cached for the life of the process |
 | `MarkSucceededAsync` / `MarkFailedAsync` / `DeadLetterAsync` | per job | Store-dependent |
 
-On top of the store, the worker allocates only the `JobContext`: a test pins that at 64 B per job, for one-off and recurring jobs alike. The in-memory store adds 168 B per one-off job and about 470 B per recurring job, which inserts its next occurrence.
+On top of the store, the worker allocates only the `JobContext`: a test pins that at 64 B per job, for one-off and recurring jobs alike. The in-memory store adds 168 B per one-off job and 336 B per recurring job, which inserts its next occurrence, not counting the amortized growth of its collections. A test pins both, and also pins an idle poll, which finds nothing due, at 128 B: the service scope of the poll and nothing else.
 
 Enqueueing allocates the payload and nothing else on top of the store. `DispatchingJobSerializer.Serialize` has the ZeroAlloc.Serialisation dispatcher write the job into a buffer writer the calling thread reuses, through `ISerializerDispatcher.Serialize<T>(IBufferWriter<byte>, T)`, which does not box a struct job. It then copies the bytes once into the exact-size `byte[]` that `IJobStore` persists. `DispatchingJobSerializerTests` pins `IScheduler.EnqueueAsync` at exactly that array, for a class and a struct job:
 
@@ -168,7 +168,7 @@ The [benchmarks/ZeroAlloc.Scheduling.Benchmarks](https://github.com/ZeroAlloc-Ne
   - `WorkerProcessEntry`: the worker's per-job path around it: executor lookup, `JobContext`, metrics and activity, the next cron occurrence, and the store update.
   - `WorkerProcessBatch`: one poll: the service scope, `FetchPendingAsync`, and one job.
 
-  Its store replays one claimed entry and does nothing else, so the numbers are the scheduler's alone.
+  Its store replays one claimed entry and does nothing else, so the numbers are the scheduler's alone. Each step has a hand-written `Baseline` in its own category (deserialize and run; run and mark succeeded; fetch, run and mark), so the ratios in a run show what the worker adds over code written without it.
 
 ```bash
 dotnet run --project benchmarks/ZeroAlloc.Scheduling.Benchmarks -c Release -- --filter "*WorkerDispatch*"
