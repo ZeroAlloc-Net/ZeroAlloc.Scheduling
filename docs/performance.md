@@ -184,4 +184,17 @@ Allocated per operation, with no telemetry listener attached:
 
 The 104 B is the deserialized job and the serializer's work; `WorkerProcessEntry` adds the 64 B `JobContext`; `WorkerProcessBatch` adds the service scope. A recurring job costs the same as a one-off one, because its cron expression is parsed once.
 
+Time against the hand-written `Baseline` of each step, in the same run. Measured 2026-12-15 on an Intel Core i9-12900HK laptop (AC power, Windows 11, .NET 10.0.16, BenchmarkDotNet 0.15.8), out of process, three launches, not pinned to cores, with chat clients and a browser open. Allocations are exact; speed is a same-run ratio, shown as the mean of the three launches and the lowest to highest launch.
+
+| Step | Job | Ratio to hand-written | Launch range | Allocated | Hand-written allocated |
+|------|-----|---:|---:|---:|---:|
+| `GeneratedExecutor` | one-off | 1.00 | 0.97–1.03 | 104 B | 104 B |
+| `GeneratedExecutor` | recurring | 1.00 | 0.97–1.04 | 104 B | 104 B |
+| `WorkerProcessEntry` | one-off | 1.33 | 1.32–1.34 | 168 B | 104 B |
+| `WorkerProcessEntry` | recurring | 1.79 | 1.74–1.82 | 168 B | 104 B |
+| `WorkerProcessBatch` | one-off | 1.69 | 1.61–1.76 | 328 B | 136 B |
+| `WorkerProcessBatch` | recurring | 2.28 | 2.24–2.33 | 328 B | 136 B |
+
+The generated executor costs the same as the hand-written deserialize-and-run in both time and allocation. The worker's own work shows in the other two rows: the `JobContext`, metrics and activity, and the store update for the entry; the service scope and the fetch for the batch. A recurring job allocates the same as a one-off one but takes longer in the worker steps, because the worker computes the next cron occurrence and writes the successor. The hand-written fetch, run and mark baseline was bimodal in BenchmarkDotNet's report, so read the batch ratios with a little more room than their launch range suggests.
+
 What to watch: a rise in `WorkerProcessEntry` over `GeneratedExecutor` beyond the `JobContext` means the worker started allocating per job again. `WorkerAllocationTests` in the test project fails on the same regression.
