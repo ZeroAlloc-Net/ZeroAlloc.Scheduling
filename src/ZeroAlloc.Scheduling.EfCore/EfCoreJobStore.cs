@@ -117,7 +117,15 @@ public sealed class EfCoreJobStore : IJobStore, IJobDashboardStore
                 _claims[row.Id] = claimToken;
         }
 
-        return claimed.Select(e => e.ToJobEntry()).ToList();
+        return ToEntries(claimed);
+    }
+
+    private static List<JobEntry> ToEntries(List<JobEntryEntity> rows)
+    {
+        var entries = new List<JobEntry>(rows.Count);
+        foreach (var row in rows)
+            entries.Add(row.ToJobEntry());
+        return entries;
     }
 
     public async ValueTask MarkSucceededAsync(JobId id, DateTimeOffset? nextRunAt,
@@ -126,6 +134,9 @@ public sealed class EfCoreJobStore : IJobStore, IJobDashboardStore
         // The successor is inserted only when the completion applied, and in the same
         // transaction, so a run that lost its claim adds no second successor. A provider with
         // retries on failure only allows a transaction inside its execution strategy.
+        // A one-off job has no successor: its completion is one UPDATE, which is atomic, so it
+        // takes no transaction and costs no BEGIN and COMMIT. It still runs in the strategy, so a
+        // transient failure is retried as before.
         if (_db.Database.CurrentTransaction is not null)
         {
             await CompleteAsync(id, nextRunAt, cronExpression, maxAttempts, ct).ConfigureAwait(false);
@@ -137,6 +148,13 @@ public sealed class EfCoreJobStore : IJobStore, IJobDashboardStore
                 (Store: this, Id: id, NextRunAt: nextRunAt, CronExpression: cronExpression, MaxAttempts: maxAttempts),
                 static async (_, state, cancel) =>
                 {
+                    if (!state.NextRunAt.HasValue)
+                    {
+                        await state.Store.CompleteAsync(
+                            state.Id, state.NextRunAt, state.CronExpression, state.MaxAttempts, cancel).ConfigureAwait(false);
+                        return true;
+                    }
+
                     var database = state.Store._db.Database;
                     var transaction = await database.BeginTransactionAsync(cancel).ConfigureAwait(false);
                     await using (transaction.ConfigureAwait(false))

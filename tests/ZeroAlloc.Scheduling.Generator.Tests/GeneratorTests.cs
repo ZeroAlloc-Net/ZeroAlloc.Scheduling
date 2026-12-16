@@ -28,6 +28,27 @@ public sealed class GeneratorTests
     }
 
     [Fact]
+    public void ValidJob_WithState_EmitsAForwardingExecutor_NotAnAsyncOne()
+    {
+        var (source, diagnostics) = GeneratorTestHelper.Run("""
+            using ZeroAlloc.Scheduling;
+            namespace MyApp;
+            [Job]
+            public sealed class SendEmailJob : IJob
+            {
+                public required string To { get; init; }
+                public System.Threading.Tasks.ValueTask ExecuteAsync(JobContext ctx, System.Threading.CancellationToken ct) => default;
+            }
+            """);
+
+        diagnostics.Should().BeEmpty();
+        source.Should().Contain("return job.ExecuteAsync(ctx, ct);");
+        source.Should().NotContain("await job.ExecuteAsync", "an async wrapper boxes a state machine per pending run");
+        source.Should().NotContain("public async", "only the cancellation helper may be async");
+        source.Should().Contain("return global::System.Threading.Tasks.ValueTask.FromException(ex);");
+    }
+
+    [Fact]
     public void ValidJob_EmitsOnlyTheBuilderExtension_WithNoTrimOrAotAnnotations()
     {
         // 2.0 removed the IServiceCollection alias, obsolete as ZASCH010, which carried
