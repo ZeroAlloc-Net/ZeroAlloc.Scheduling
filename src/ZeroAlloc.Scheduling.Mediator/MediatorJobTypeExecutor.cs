@@ -31,7 +31,13 @@ public sealed class MediatorJobTypeExecutor<TJob> : IJobTypeExecutor
         {
             var job = _serializer.Deserialize<TJob>(payload);
             var handled = _handler.Handle(job, ct);
-            return handled.IsCompletedSuccessfully ? default : new ValueTask(handled.AsTask());
+            if (!handled.IsCompletedSuccessfully)
+                return new ValueTask(handled.AsTask());
+
+            // A completed result may be backed by a reusable IValueTaskSource, which only returns
+            // to its pool once GetResult has run, as the await did.
+            handled.GetAwaiter().GetResult();
+            return default;
         }
         catch (OperationCanceledException ex)
         {

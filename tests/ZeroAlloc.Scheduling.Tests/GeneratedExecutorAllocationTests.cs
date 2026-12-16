@@ -1,3 +1,4 @@
+using System.Threading.Tasks.Sources;
 using Microsoft.Extensions.DependencyInjection;
 using ZeroAlloc.Mediator;
 using ZeroAlloc.Scheduling.InMemory;
@@ -178,6 +179,17 @@ public sealed class GeneratedExecutorAllocationTests : IDisposable
         thrown.Which.Should().BeSameAs(boom);
     }
 
+    [Fact]
+    public async Task MediatorExecutor_WhoseHandlerCompletesSynchronouslyOnAPooledSource_ConsumesTheResult()
+    {
+        var source = new CountingSource();
+        var executor = new MediatorJobTypeExecutor<PendingRequest>(new MediatorSerializer(), new SourceHandler(source));
+
+        await executor.ExecuteAsync(_payload, _ctx, CancellationToken.None);
+
+        source.GetResultCalls.Should().Be(1, "a completed IValueTaskSource result is consumed before it is dropped");
+    }
+
     // How many times AllocationGate.AssertBudget calls its action for Calls iterations: counted
     // rather than assumed, because every call stores one pending task.
     private static int CountGateCalls()
@@ -220,6 +232,35 @@ public sealed class GeneratedExecutorAllocationTests : IDisposable
                 throw ex;
             return new ValueTask<Unit>(Pending.Task);
         }
+    }
+
+    private sealed class CountingSource : IValueTaskSource<Unit>
+    {
+        private ManualResetValueTaskSourceCore<Unit> _core;
+
+        public int GetResultCalls { get; private set; }
+
+        public ValueTask<Unit> Completed()
+        {
+            _core.SetResult(Unit.Value);
+            return new ValueTask<Unit>(this, _core.Version);
+        }
+
+        public Unit GetResult(short token)
+        {
+            GetResultCalls++;
+            return _core.GetResult(token);
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+            => _core.OnCompleted(continuation, state, token, flags);
+    }
+
+    private sealed class SourceHandler(CountingSource source) : IRequestHandler<PendingRequest, Unit>
+    {
+        public ValueTask<Unit> Handle(PendingRequest request, CancellationToken ct) => source.Completed();
     }
 
     private sealed class MediatorSerializer : IJobSerializer
