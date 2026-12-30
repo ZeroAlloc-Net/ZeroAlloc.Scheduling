@@ -28,6 +28,8 @@ Jobs are stored in memory inside the process. All state is lost on restart.
 
 Finished jobs (Succeeded and DeadLetter) stay in the store, as they do in the other backends, so the dashboard can count, list and requeue them. Delete one through the dashboard or `IJobDashboardStore.DeleteAsync` to free it. A poll only looks at Pending, Failed and Running jobs, so its cost does not grow with the number of finished jobs, but memory does.
 
+Requeuing a finished run of a recurring job whose next occurrence is already live runs it once more as a one-off: the store clears its cron expression, so the schedule stays with the live run.
+
 ## EF Core
 
 Persist jobs to any database supported by EF Core (SQL Server, PostgreSQL, SQLite).
@@ -192,6 +194,8 @@ services.AddScheduling()
 ```
 
 Jobs are stored as Redis hashes. The store maintains three tracking Sets (`jobs:succeeded`, `jobs:failed`, `jobs:deadletter`) for O(1) summary queries without scanning all keys.
+
+Requeuing a finished run of a recurring job whose next occurrence is already live runs it once more as a one-off: the store removes its cron expression, so the schedule stays with the live run. To find that run, the requeue reads every waiting and running job inside one Lua script, so requeuing a recurring run takes longer, and holds Redis longer, the more jobs are waiting.
 
 > **Upgrade note.** Hash keys are now derived from `JobId.ToString()`, a 26-character ULID base32 string, instead of the previous `Guid` representation. Live deployments must drain the queue (let in-flight jobs complete and stop producing new ones) before upgrading: existing keys written by the older version will not be discovered by the new lookups, so they should be allowed to finish or be cleared explicitly before the rollout.
 
