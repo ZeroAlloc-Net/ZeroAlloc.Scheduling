@@ -94,6 +94,55 @@ public sealed class InMemoryJobStoreTests
         updated.Error.Should().BeNull();
     }
 
+    // Scheduling#608: after a dead-letter the worker upserts the next occurrence, so requeuing the
+    // dead-lettered run must not give the job a second live run.
+
+    [Theory]
+    [InlineData(JobStatus.Pending)]
+    [InlineData(JobStatus.Running)]
+    [InlineData(JobStatus.Failed)]
+    public async Task RequeueAsync_NextToALiveRecurringRun_RequeuesAsAOneOff(JobStatus live)
+    {
+        var finished = await DeadLetterRecurringAsync("Cron");
+        var due = DateTimeOffset.UtcNow.AddSeconds(live == JobStatus.Pending ? 3600 : -1);
+        await _store.UpsertRecurringAsync("Cron", [], due, "0 * * * *", 3, _ct);
+        if (live != JobStatus.Pending)
+        {
+            var next = (await _store.FetchPendingAsync(1, _ct))[0];
+            if (live == JobStatus.Failed)
+                await _store.MarkFailedAsync(next.Id, 1, DateTimeOffset.UtcNow.AddHours(1), _ct);
+        }
+
+        await _store.RequeueAsync(finished, _ct);
+
+        var requeued = _store.AllEntries.Single(e => e.Id == finished);
+        requeued.Status.Should().Be(JobStatus.Pending);
+        requeued.CronExpression.Should().BeNull();
+        var other = _store.AllEntries.Single(e => e.Id != finished);
+        other.Status.Should().Be(live);
+        other.CronExpression.Should().Be("0 * * * *");
+    }
+
+    [Fact]
+    public async Task RequeueAsync_WithoutALiveRecurringRun_KeepsTheSchedule()
+    {
+        var finished = await DeadLetterRecurringAsync("Cron");
+        // Another job's live run does not count.
+        await _store.UpsertRecurringAsync("Other", [], DateTimeOffset.UtcNow.AddHours(1), "0 * * * *", 3, _ct);
+
+        await _store.RequeueAsync(finished, _ct);
+
+        _store.AllEntries.Single(e => e.Id == finished).CronExpression.Should().Be("0 * * * *");
+    }
+
+    private async Task<JobId> DeadLetterRecurringAsync(string typeName)
+    {
+        await _store.UpsertRecurringAsync(typeName, [], DateTimeOffset.UtcNow.AddSeconds(-1), "0 * * * *", 1, _ct).ConfigureAwait(false);
+        var run = (await _store.FetchPendingAsync(1, _ct).ConfigureAwait(false))[0];
+        await _store.DeadLetterAsync(run.Id, "boom", _ct).ConfigureAwait(false);
+        return run.Id;
+    }
+
     [Fact]
     public async Task DeleteAsync_RemovesEntry()
     {

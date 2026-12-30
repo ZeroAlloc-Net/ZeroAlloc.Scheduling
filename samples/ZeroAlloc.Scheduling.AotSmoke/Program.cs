@@ -56,6 +56,7 @@ else
 {
     await RunAsync("Redis", failures, b => b.WithRedis(redis).AddSendEmailJob()).ConfigureAwait(false);
     await RunRedisClaimTimeoutAsync(redis, failures).ConfigureAwait(false);
+    await RunRedisRequeueAsync(redis, failures).ConfigureAwait(false);
 }
 
 if (failures.Count > 0)
@@ -242,6 +243,61 @@ static async Task RunRedisDeadLetteredOccurrenceAsync(IDatabase db, List<string>
     var error = (string?)await db.HashGetAsync($"job:{occurrence.Id}", "error").ConfigureAwait(false);
     if (!string.Equals(error, "boom", StringComparison.Ordinal))
         failures.Add($"{Name}: the dead-lettered occurrence lost its error");
+}
+
+// Issue #608: requeuing a finished recurring run next to a live one runs it once as a one-off.
+// Without a live run it keeps the schedule, and no second occurrence can be upserted.
+static async Task RunRedisRequeueAsync(string redis, List<string> failures)
+{
+    const string Name = "Redis requeue";
+    const string Cron = "0 0 1 1 *";
+    var ct = CancellationToken.None;
+    var multiplexer = await ConnectionMultiplexer.ConnectAsync(redis).ConfigureAwait(false);
+    await using var multiplexerScope = multiplexer.ConfigureAwait(false);
+    var db = multiplexer.GetDatabase();
+    var store = new RedisJobStore(db);
+    var before = failures.Count;
+
+    foreach (var withLiveRun in new[] { true, false })
+    {
+        var typeName = $"AotSmoke.Requeue.{Guid.NewGuid():N}";
+        await store.UpsertRecurringAsync(typeName, [1], DateTimeOffset.UtcNow.AddSeconds(-1), Cron, 1, ct).ConfigureAwait(false);
+        var run = Find(await store.FetchPendingAsync(100, ct).ConfigureAwait(false), typeName);
+        if (run is null)
+        {
+            failures.Add($"{Name}: the recurring job was not claimed");
+            return;
+        }
+
+        await store.DeadLetterAsync(run.Id, "boom", ct).ConfigureAwait(false);
+        if (withLiveRun)
+            await store.UpsertRecurringAsync(typeName, [1], DateTimeOffset.UtcNow.AddYears(1), Cron, 1, ct).ConfigureAwait(false);
+
+        await store.RequeueAsync(run.Id, ct).ConfigureAwait(false);
+        // What a host does at startup: it must not add a run next to the requeued one.
+        await store.UpsertRecurringAsync(typeName, [1], DateTimeOffset.UtcNow.AddYears(1), Cron, 1, ct).ConfigureAwait(false);
+
+        var pending = await store.QueryByStatusAsync([JobStatus.Pending], 1, 1000, ct).ConfigureAwait(false);
+        int runs = 0, scheduled = 0;
+        foreach (var entry in pending)
+        {
+            if (!string.Equals(entry.TypeName, typeName, StringComparison.Ordinal)) continue;
+            runs++;
+            if (entry.CronExpression is not null) scheduled++;
+        }
+
+        var cron = await db.HashGetAsync($"job:{run.Id}", "cronExpression").ConfigureAwait(false);
+        if (scheduled != 1 || runs != (withLiveRun ? 2 : 1) || cron.IsNull != withLiveRun)
+            failures.Add($"{Name}: live run {withLiveRun}, {runs} pending runs, {scheduled} scheduled, requeued cron '{cron}'");
+    }
+
+    var missing = JobId.New();
+    await store.RequeueAsync(missing, ct).ConfigureAwait(false);
+    if (await db.KeyExistsAsync($"job:{missing}").ConfigureAwait(false))
+        failures.Add($"{Name}: requeuing an unknown id created a job");
+
+    if (failures.Count == before)
+        Console.WriteLine("AOT smoke: Redis requeue PASS");
 }
 
 static JobEntry? Find(IReadOnlyList<JobEntry> entries, string typeName)

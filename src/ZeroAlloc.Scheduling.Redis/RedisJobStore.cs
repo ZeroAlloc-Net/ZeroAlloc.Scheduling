@@ -46,6 +46,41 @@ public sealed class RedisJobStore : IJobStore, IJobDashboardStore
     private const string UpsertRecurringScript =
         "if redis.call('SISMEMBER',KEYS[1],ARGV[1])==1 then return 0 end redis.call('HSET',KEYS[2],unpack(ARGV,4)) redis.call('ZADD',KEYS[3],ARGV[2],ARGV[3]) redis.call('SADD',KEYS[1],ARGV[1]) return 1";
 
+    // Sets a job back to Pending. When another run of its recurring job is live, meaning Pending or
+    // Failed in jobs:pending or Running in jobs:running, the cron expression is removed, so the run
+    // executes once and the live run keeps the schedule. Otherwise the run keeps the schedule and
+    // its type name goes back into jobs:recurring, which dead-lettering took it out of. The live runs
+    // are read from the two indexes rather than from jobs:recurring, which keeps the name of a job
+    // whose live run was deleted. One script, so no live run can appear between check and write.
+    private const string RequeueScript =
+        """
+        if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+        local run = redis.call('HMGET', KEYS[1], 'typeName', 'cronExpression')
+        if run[1] and run[2] then
+            local live = false
+            for _, ids in ipairs({ redis.call('ZRANGE', KEYS[2], 0, -1), redis.call('SMEMBERS', KEYS[3]) }) do
+                for _, id in ipairs(ids) do
+                    if id ~= ARGV[1] then
+                        local other = redis.call('HMGET', 'job:' .. id, 'typeName', 'cronExpression')
+                        if other[1] == run[1] and other[2] then live = true break end
+                    end
+                end
+                if live then break end
+            end
+            if live then
+                redis.call('HDEL', KEYS[1], 'cronExpression')
+            else
+                redis.call('SADD', KEYS[5], run[1])
+            end
+        end
+        redis.call('HSET', KEYS[1], 'status', 'Pending', 'attempts', 0, 'error', '', 'scheduledAt', ARGV[2])
+        redis.call('SREM', KEYS[4], ARGV[1])
+        redis.call('SREM', KEYS[6], ARGV[1])
+        redis.call('SREM', KEYS[7], ARGV[1])
+        redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+        return 1
+        """;
+
     private int _backfilled;
 
     private readonly IDatabase _db;
@@ -315,14 +350,23 @@ public sealed class RedisJobStore : IJobStore, IJobDashboardStore
         return results;
     }
 
+    /// <summary>Sets a finished run back to Pending, to run now with its attempts reset.</summary>
+    /// <remarks>
+    /// When another run of the same recurring job is Pending, Running or Failed, the requeued run's
+    /// cron expression is removed, so it schedules no successor of its own and the schedule stays
+    /// with the live run. Without a live run, the requeued run takes the schedule back. Finding the
+    /// live run reads every waiting and running job inside one script, so requeuing a recurring run
+    /// takes longer the more jobs are waiting. An id no job has is ignored.
+    /// </remarks>
     public async Task RequeueAsync(JobId id, CancellationToken ct = default)
     {
         var score = (double)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var tran = _db.CreateTransaction();
-        _ = tran.HashSetAsync($"job:{id}", [new HashEntry("status", "Pending"), new HashEntry("attempts", 0), new HashEntry("error", RedisValue.EmptyString), new HashEntry("scheduledAt", score)]);
-        _ = tran.SetRemoveAsync("jobs:deadletter", id.ToString());
-        _ = tran.SortedSetAddAsync("jobs:pending", id.ToString(), score);
-        await tran.ExecuteAsync().ConfigureAwait(false);
+        await _db.ScriptEvaluateAsync(
+            RequeueScript,
+            [(RedisKey)$"job:{id}", (RedisKey)"jobs:pending", (RedisKey)"jobs:running", (RedisKey)"jobs:deadletter", (RedisKey)"jobs:recurring",
+                (RedisKey)"jobs:succeeded", (RedisKey)"jobs:failed"],
+            [(RedisValue)id.ToString(), (RedisValue)score])
+            .ConfigureAwait(false);
     }
 
     public async Task DeleteAsync(JobId id, CancellationToken ct = default)
