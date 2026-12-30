@@ -58,13 +58,33 @@ internal static class SchedulingCodeWriter
         sb.AppendLine($"    public {executorName}(global::ZeroAlloc.Scheduling.IJobSerializer serializer) => _serializer = serializer;");
         sb.AppendLine($"    public string TypeName => \"{jobFqn}\";");
         sb.AppendLine($"    public int MaxAttempts => {maxAttempts.ToString(CultureInfo.InvariantCulture)};");
-        sb.AppendLine("    public async global::System.Threading.Tasks.ValueTask ExecuteAsync(");
+        sb.AppendLine("    public global::System.Threading.Tasks.ValueTask ExecuteAsync(");
         sb.AppendLine("        byte[] payload,");
         sb.AppendLine("        global::ZeroAlloc.Scheduling.JobContext ctx,");
         sb.AppendLine("        global::System.Threading.CancellationToken ct)");
         sb.AppendLine("    {");
-        sb.AppendLine($"        var job = _serializer.Deserialize<{typeFqn}>(payload);");
-        sb.AppendLine("        await job.ExecuteAsync(ctx, ct).ConfigureAwait(false);");
+        // The job's own task is returned, so a job that has not finished when it returns costs no
+        // state machine. A failure before the job returns a task goes into the returned task, as
+        // it did when this method was async, and a cancellation keeps its exception instance.
+        sb.AppendLine("        try");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            var job = _serializer.Deserialize<{typeFqn}>(payload);");
+        sb.AppendLine("            return job.ExecuteAsync(ctx, ct);");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.OperationCanceledException ex)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return Canceled(ex);");
+        sb.AppendLine("        }");
+        sb.AppendLine("        catch (global::System.Exception ex)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return global::System.Threading.Tasks.ValueTask.FromException(ex);");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    private static async global::System.Threading.Tasks.ValueTask Canceled(global::System.OperationCanceledException ex)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        await global::System.Threading.Tasks.Task.CompletedTask.ConfigureAwait(false);");
+        sb.AppendLine("        global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();");
         sb.AppendLine("    }");
         sb.AppendLine("}");
         sb.AppendLine();

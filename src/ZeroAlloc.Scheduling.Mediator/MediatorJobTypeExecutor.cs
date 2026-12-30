@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using ZeroAlloc.Mediator;
 
 namespace ZeroAlloc.Scheduling.Mediator;
@@ -21,9 +22,36 @@ public sealed class MediatorJobTypeExecutor<TJob> : IJobTypeExecutor
     public string TypeName => typeof(TJob).FullName!;
     public int MaxAttempts => 0;
 
-    public async ValueTask ExecuteAsync(byte[] payload, JobContext ctx, CancellationToken ct)
+    // Forwards the handler's task, so a handler that has not finished when it returns costs no state
+    // machine. A failure before the handler returns a task goes into the returned task, as it did
+    // when this method was async, and a cancellation keeps its exception instance.
+    public ValueTask ExecuteAsync(byte[] payload, JobContext ctx, CancellationToken ct)
     {
-        var job = _serializer.Deserialize<TJob>(payload);
-        await _handler.Handle(job, ct).ConfigureAwait(false);
+        try
+        {
+            var job = _serializer.Deserialize<TJob>(payload);
+            var handled = _handler.Handle(job, ct);
+            if (!handled.IsCompletedSuccessfully)
+                return new ValueTask(handled.AsTask());
+
+            // A completed result may be backed by a reusable IValueTaskSource, which only returns
+            // to its pool once GetResult has run, as the await did.
+            handled.GetAwaiter().GetResult();
+            return default;
+        }
+        catch (OperationCanceledException ex)
+        {
+            return Canceled(ex);
+        }
+        catch (Exception ex)
+        {
+            return ValueTask.FromException(ex);
+        }
+    }
+
+    private static async ValueTask Canceled(OperationCanceledException ex)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+        ExceptionDispatchInfo.Capture(ex).Throw();
     }
 }

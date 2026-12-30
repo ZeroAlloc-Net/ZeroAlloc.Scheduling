@@ -21,12 +21,12 @@ The worker polls the store once per `PollingInterval` and runs each claimed job 
 | Executor lookup | per job | 0. One dictionary lookup on the job's type name, built once when the worker starts |
 | `JobContext` | per job | 1 object, 64 B on x64. It is handed to the job, which may keep it, so it is not pooled |
 | Payload deserialisation (`IJobSerializer`) | per job | What the format's serializer allocates for the job, and nothing on top. A struct job is not boxed |
-| Executor and job `ExecuteAsync` | per job | 0 when the job completes synchronously; an async state machine when it awaits |
+| Executor and job `ExecuteAsync` | per job | The generated executor forwards the job's own task, so it adds 0 even when the job is still pending, which a test pins; before it added a 136 B state machine box per pending run. The job's own `async` method allocates its state machine when it awaits |
 | Metrics and the `scheduling.job` activity | per job | 0 with no listener attached. With a meter listener, the `job.attempt` tag reuses a cached boxed value for attempts below 16 |
 | Next run of a recurring job | per job | 0. Each distinct cron expression is parsed once and cached for the life of the process |
 | `MarkSucceededAsync` / `MarkFailedAsync` / `DeadLetterAsync` | per job | Store-dependent |
 
-On top of the store, the worker allocates only the `JobContext`: a test pins that at 64 B per job, for one-off and recurring jobs alike. The in-memory store adds 168 B per one-off job and about 470 B per recurring job, which inserts its next occurrence.
+On top of the store, the worker allocates only the `JobContext`: a test pins that at 64 B per job, for one-off and recurring jobs alike. The in-memory store adds 168 B per one-off job and 336 B per recurring job, which inserts its next occurrence, not counting the amortized growth of its collections. A test pins both, and also pins an idle poll, which finds nothing due, at 128 B: the service scope of the poll and nothing else.
 
 Enqueueing allocates the payload and nothing else on top of the store. `DispatchingJobSerializer.Serialize` has the ZeroAlloc.Serialisation dispatcher write the job into a buffer writer the calling thread reuses, through `ISerializerDispatcher.Serialize<T>(IBufferWriter<byte>, T)`, which does not box a struct job. It then copies the bytes once into the exact-size `byte[]` that `IJobStore` persists. `DispatchingJobSerializerTests` pins `IScheduler.EnqueueAsync` at exactly that array, for a class and a struct job:
 
@@ -168,7 +168,7 @@ The [benchmarks/ZeroAlloc.Scheduling.Benchmarks](https://github.com/ZeroAlloc-Ne
   - `WorkerProcessEntry`: the worker's per-job path around it: executor lookup, `JobContext`, metrics and activity, the next cron occurrence, and the store update.
   - `WorkerProcessBatch`: one poll: the service scope, `FetchPendingAsync`, and one job.
 
-  Its store replays one claimed entry and does nothing else, so the numbers are the scheduler's alone.
+  Its store replays one claimed entry and does nothing else, so the numbers are the scheduler's alone. Each step has a hand-written `Baseline` in its own category (deserialize and run; run and mark succeeded; fetch, run and mark), so the ratios in a run show what the worker adds over code written without it.
 
 ```bash
 dotnet run --project benchmarks/ZeroAlloc.Scheduling.Benchmarks -c Release -- --filter "*WorkerDispatch*"
@@ -183,5 +183,18 @@ Allocated per operation, with no telemetry listener attached:
 | `WorkerProcessBatch` | 328 B | 328 B |
 
 The 104 B is the deserialized job and the serializer's work; `WorkerProcessEntry` adds the 64 B `JobContext`; `WorkerProcessBatch` adds the service scope. A recurring job costs the same as a one-off one, because its cron expression is parsed once.
+
+Time against the hand-written `Baseline` of each step, in the same run. Measured 2026-12-15 on an Intel Core i9-12900HK laptop (AC power, Windows 11, .NET 10.0.16, BenchmarkDotNet 0.15.8), out of process, three launches, not pinned to cores, with chat clients and a browser open. Allocations are exact; speed is a same-run ratio, shown as the mean of the three launches and the lowest to highest launch.
+
+| Step | Job | Ratio to hand-written | Launch range | Allocated | Hand-written allocated |
+|------|-----|---:|---:|---:|---:|
+| `GeneratedExecutor` | one-off | 1.00 | 0.97–1.03 | 104 B | 104 B |
+| `GeneratedExecutor` | recurring | 1.00 | 0.97–1.04 | 104 B | 104 B |
+| `WorkerProcessEntry` | one-off | 1.33 | 1.32–1.34 | 168 B | 104 B |
+| `WorkerProcessEntry` | recurring | 1.79 | 1.74–1.82 | 168 B | 104 B |
+| `WorkerProcessBatch` | one-off | 1.69 | 1.61–1.76 | 328 B | 136 B |
+| `WorkerProcessBatch` | recurring | 2.28 | 2.24–2.33 | 328 B | 136 B |
+
+The generated executor costs the same as the hand-written deserialize-and-run in both time and allocation. The worker's own work shows in the other two rows: the `JobContext`, metrics and activity, and the store update for the entry; the service scope and the fetch for the batch. A recurring job allocates the same as a one-off one but takes longer in the worker steps, because the worker computes the next cron occurrence and writes the successor. The hand-written fetch, run and mark baseline was bimodal in BenchmarkDotNet's report, so read the batch ratios with a little more room than their launch range suggests.
 
 What to watch: a rise in `WorkerProcessEntry` over `GeneratedExecutor` beyond the `JobContext` means the worker started allocating per job again. `WorkerAllocationTests` in the test project fails on the same regression.

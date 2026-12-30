@@ -21,6 +21,10 @@ namespace ZeroAlloc.Scheduling.Tests;
 public sealed class WorkerAllocationTests
 {
     private const int Jobs = 1_000;
+    // An idle poll: the 128 B is the ServiceProviderEngineScope that CreateAsyncScope hands out,
+    // which Microsoft.Extensions.DependencyInjection allocates for every scope. Creating and
+    // disposing a scope on its own measures the same 128 B, so the worker adds nothing to it.
+    private const long IdlePollBytes = 128;
     private const string Cron = "*/5 * * * *";
 
     private static JobContext? _contextSink;
@@ -74,8 +78,35 @@ public sealed class WorkerAllocationTests
             $"recurring={recurring}: worker {workerBytes} B/job, store {storeBytes} B/job, " +
             $"worker overhead {perJob} B/job, JobContext {contextBytes} B");
 
+        // The in-memory store's own cost per job, which docs/performance.md quotes. A one-off job
+        // is the 168 B of marking it succeeded. A recurring job also inserts its next occurrence:
+        // 336 B in steady state, not counting the amortized growth of the store's collections.
+        storeBytes.Should().Be(recurring ? 336 : 168, "docs/performance.md quotes the in-memory store's figures");
+
         perJob.Should().Be(contextBytes,
             "the worker's only per-job allocation is the JobContext handed to the job");
+    }
+
+    [Fact]
+    public void ProcessBatchAsync_WhenTheStoreHasNothingDue_AllocatesOnlyTheScope()
+    {
+        // The idle poll: a service scope, the store resolved from it, and an empty fetch. The
+        // store hands back its shared empty list, so the figure is the scope's alone. Run under
+        // the real container, as the worker is.
+        var services = new ServiceCollection().AddSingleton<IJobStore, EmptyJobStore>().BuildServiceProvider();
+        var worker = new SchedulingWorkerService(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new StaticOptionsMonitor(new SchedulingOptions()),
+            NullLogger<SchedulingWorkerService>.Instance,
+            [new NoOpExecutor()]);
+        bool allSynchronous = true;
+
+        long bytes = AllocationGate.MeasureBytesPerCall(
+            Jobs, () => allSynchronous &= worker.ProcessBatchAsync(CancellationToken.None).IsCompletedSuccessfully);
+
+        allSynchronous.Should().BeTrue("the measurement is only valid when every call stays on this thread");
+        _output.WriteLine($"idle poll: {bytes} B");
+        bytes.Should().Be(IdlePollBytes, "an idle poll allocates the service scope and nothing else");
     }
 
     // Lives in this class so it never runs alongside the allocation test: a MeterListener enables
@@ -179,6 +210,28 @@ public sealed class WorkerAllocationTests
         public string TypeName => Name;
         public int MaxAttempts => 0;
         public ValueTask ExecuteAsync(byte[] payload, JobContext ctx, CancellationToken ct) => ValueTask.CompletedTask;
+    }
+
+    // Nothing is ever due, and the empty list is the shared one, so a poll costs the worker alone.
+    private sealed class EmptyJobStore : IJobStore
+    {
+        public ValueTask EnqueueAsync(string typeName, byte[] payload, DateTimeOffset scheduledAt, int maxAttempts, string? cronExpression, CancellationToken ct)
+            => ValueTask.CompletedTask;
+
+        public ValueTask<IReadOnlyList<JobEntry>> FetchPendingAsync(int batchSize, CancellationToken ct)
+            => new([]);
+
+        public ValueTask MarkSucceededAsync(JobId id, DateTimeOffset? nextRunAt, string? cronExpression, int maxAttempts, CancellationToken ct)
+            => ValueTask.CompletedTask;
+
+        public ValueTask MarkFailedAsync(JobId id, int attempts, DateTimeOffset nextRetryAt, CancellationToken ct)
+            => ValueTask.CompletedTask;
+
+        public ValueTask DeadLetterAsync(JobId id, string error, CancellationToken ct)
+            => ValueTask.CompletedTask;
+
+        public ValueTask UpsertRecurringAsync(string typeName, byte[] payload, DateTimeOffset scheduledAt, string? cronExpression, int maxAttempts, CancellationToken ct)
+            => ValueTask.CompletedTask;
     }
 
     private sealed class StaticOptionsMonitor(SchedulingOptions value) : IOptionsMonitor<SchedulingOptions>

@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
+using BenchmarkDotNet.Configs;
 using Microsoft.Extensions.DependencyInjection;
 using ZeroAlloc.Scheduling;
 using ZeroAlloc.Serialisation;
@@ -23,17 +24,29 @@ namespace ZeroAlloc.Scheduling.Benchmarks;
 //   WorkerProcessBatch  one poll: the service scope, resolving the store, FetchPendingAsync and
 //                       one job through WorkerProcessEntry.
 //
+// Each step has a hand-written Baseline in its own category, so a same-run ratio shows what the
+// worker adds over the plain code an application would write without it: deserialize and run the
+// job, then mark it succeeded, then fetch, run and mark a batch from the same store. The baselines
+// do no telemetry, no retry or failure handling and no cron arithmetic, which is the worker's job.
+//
 // The store replays one claimed entry and does no work of its own, so the numbers are the
 // scheduler's cost alone; a real store adds its I/O on top. No meter or activity listener is
 // attached, as in an application that has not enabled telemetry.
 [MemoryDiagnoser]
 [SimpleJob]
+[GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
+[CategoriesColumn]
 public class WorkerDispatchBenchmark
 {
+    private const string Executor = "Executor";
+    private const string Entry = "Entry";
+    private const string Batch = "Batch";
+
     private ServiceProvider _services = null!;
     private SchedulingWorkerService _worker = null!;
     private ReplayJobStore _store = null!;
     private IJobTypeExecutor _executor = null!;
+    private IJobSerializer _serializer = null!;
     private JobEntry _entry = null!;
     private JobContext _ctx = null!;
 
@@ -50,7 +63,8 @@ public class WorkerDispatchBenchmark
         services.AddSingleton<IJobStore>(sp => sp.GetRequiredService<ReplayJobStore>());
         _services = services.BuildServiceProvider();
 
-        var payload = _services.GetRequiredService<IJobSerializer>().Serialize(new ReportJob { ReportId = 42 });
+        _serializer = _services.GetRequiredService<IJobSerializer>();
+        var payload = _serializer.Serialize(new ReportJob { ReportId = 42 });
         _executor = _services.GetServices<IJobTypeExecutor>().Single();
         _entry = new JobEntry
         {
@@ -78,13 +92,41 @@ public class WorkerDispatchBenchmark
     [GlobalCleanup]
     public void Cleanup() => _services.Dispose();
 
+    [Benchmark(Baseline = true, Description = "Hand-written: deserialize and run")]
+    [BenchmarkCategory(Executor)]
+    public ValueTask HandWrittenExecute()
+        => _serializer.Deserialize<ReportJob>(_entry.Payload).ExecuteAsync(_ctx, CancellationToken.None);
+
     [Benchmark]
+    [BenchmarkCategory(Executor)]
     public ValueTask GeneratedExecutor() => _executor.ExecuteAsync(_entry.Payload, _ctx, CancellationToken.None);
 
-    [Benchmark]
-    public Task WorkerProcessEntry() => _worker.ProcessEntryAsync(_store, _entry, _services, CancellationToken.None);
+    [Benchmark(Baseline = true, Description = "Hand-written: run and mark succeeded")]
+    [BenchmarkCategory(Entry)]
+    public async Task HandWrittenEntry()
+    {
+        await _serializer.Deserialize<ReportJob>(_entry.Payload).ExecuteAsync(_ctx, CancellationToken.None).ConfigureAwait(false);
+        await _store.MarkSucceededAsync(_entry.Id, null, _entry.CronExpression, _entry.MaxAttempts, CancellationToken.None).ConfigureAwait(false);
+    }
 
     [Benchmark]
+    [BenchmarkCategory(Entry)]
+    public Task WorkerProcessEntry() => _worker.ProcessEntryAsync(_store, _entry, _services, CancellationToken.None);
+
+    [Benchmark(Baseline = true, Description = "Hand-written: fetch, run, mark")]
+    [BenchmarkCategory(Batch)]
+    public async Task HandWrittenBatch()
+    {
+        var entries = await _store.FetchPendingAsync(10, CancellationToken.None).ConfigureAwait(false);
+        foreach (var entry in entries)
+        {
+            await _serializer.Deserialize<ReportJob>(entry.Payload).ExecuteAsync(_ctx, CancellationToken.None).ConfigureAwait(false);
+            await _store.MarkSucceededAsync(entry.Id, null, entry.CronExpression, entry.MaxAttempts, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    [Benchmark]
+    [BenchmarkCategory(Batch)]
     public Task WorkerProcessBatch() => _worker.ProcessBatchAsync(CancellationToken.None);
 }
 
