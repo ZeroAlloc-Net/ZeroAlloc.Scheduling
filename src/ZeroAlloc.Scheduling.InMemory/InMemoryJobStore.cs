@@ -270,6 +270,12 @@ public sealed class InMemoryJobStore : IJobStore, IJobDashboardStore, IDisposabl
             .Where(e => e.CronExpression != null && e.Status == JobStatus.Pending)
             .ToList());
 
+    /// <summary>Sets a finished run back to Pending, to run now with its attempts reset.</summary>
+    /// <remarks>
+    /// When another run of the same recurring job is Pending, Running or Failed, the requeued run's
+    /// cron expression is cleared, so it schedules no successor of its own and the schedule stays
+    /// with the live run. Without a live run, the requeued run takes the schedule back.
+    /// </remarks>
     public Task RequeueAsync(JobId id, CancellationToken ct = default)
     {
         lock (_gate)
@@ -287,7 +293,10 @@ public sealed class InMemoryJobStore : IJobStore, IJobDashboardStore, IDisposabl
                     Attempts = 0,
                     MaxAttempts = e.MaxAttempts,
                     ScheduledAt = DateTimeOffset.UtcNow,
-                    CronExpression = e.CronExpression,
+                    // The run itself is still finished here, so it is in neither index.
+                    CronExpression = HasLiveRecurringRun(_claimable, e.TypeName) || HasLiveRecurringRun(_running, e.TypeName)
+                        ? null
+                        : e.CronExpression,
                 };
                 _claimable.Add(id);
             }

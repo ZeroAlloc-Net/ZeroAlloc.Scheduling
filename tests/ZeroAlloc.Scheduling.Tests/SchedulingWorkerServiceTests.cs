@@ -29,9 +29,9 @@ public sealed class SchedulingWorkerServiceTests
         await store.EnqueueAsync("TestJob", [], DateTimeOffset.UtcNow, 3, null, CancellationToken.None);
 
         var worker = services.GetRequiredService<SchedulingWorkerService>();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await worker.StartAsync(cts.Token);
-        await Task.Delay(200, CancellationToken.None);
+        await WaitForStatusAsync(store, JobStatus.Succeeded);
         await worker.StopAsync(CancellationToken.None);
 
         executed.Should().BeTrue();
@@ -67,21 +67,27 @@ public sealed class SchedulingWorkerServiceTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await worker.StartAsync(cts.Token);
 
-        // Three attempts take at least three polls; a fixed delay was too short on a loaded runner.
-        var deadline = DateTime.UtcNow.AddSeconds(20);
-        while (!HasDeadLetter(store) && DateTime.UtcNow < deadline)
-            await Task.Delay(20, CancellationToken.None);
+        await WaitForStatusAsync(store, JobStatus.DeadLetter);
         await worker.StopAsync(CancellationToken.None);
 
         store.AllEntries.Should().ContainSingle(e => e.Status == JobStatus.DeadLetter);
         callCount.Should().Be(3);
     }
 
-    private static bool HasDeadLetter(InMemoryJobStore store)
+    // A fixed delay is too short on a loaded runner, so poll until the worker has written the
+    // status. On timeout this returns, and the assertions that follow report the state.
+    private static async Task WaitForStatusAsync(InMemoryJobStore store, JobStatus status)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!HasStatus(store, status) && DateTime.UtcNow < deadline)
+            await Task.Delay(20, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static bool HasStatus(InMemoryJobStore store, JobStatus status)
     {
         foreach (var entry in store.AllEntries)
         {
-            if (entry.Status == JobStatus.DeadLetter) return true;
+            if (entry.Status == status) return true;
         }
         return false;
     }
