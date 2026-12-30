@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.0.5](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/compare/v3.0.4...v3.0.5) (2026-12-30)
+
+
+### Bug Fixes
+
+* requeue a finished recurring run on InMemory and Redis as a one-off next to a live one ([#670](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/issues/670)) ([61b71bd](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/commit/61b71bdbd5e4e98c3519e9617f1ac5839bee6d9f))
+
+
+### Performance Improvements
+
+* forward the executor task and trim completion statements ([#654](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/issues/654)) ([76c307e](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/commit/76c307e23200d986fc9762985a8ca44f9389198c))
+
 ## [3.0.4](https://github.com/ZeroAlloc-Net/ZeroAlloc.Scheduling/compare/v3.0.3...v3.0.4) (2026-12-18)
 
 
