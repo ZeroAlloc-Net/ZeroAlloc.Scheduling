@@ -52,18 +52,23 @@ public sealed class GeneratedExecutorAllocationTests : IDisposable
     {
         // Exact: the job's task is returned as is. The async method it replaced allocated a 136 B
         // state machine box per run when the job was pending.
-        var runs = new ValueTask[CountGateCalls()];
-        var next = 0;
+        // Every run returns the same pending task, so awaiting the last one covers them all.
+        ValueTask run = default;
+        var completed = 0;
 
         AllocationGate.AssertBudget(
-            0, Calls, () => runs[next++ % runs.Length] = _executor.ExecuteAsync(_payload, _ctx, CancellationToken.None),
+            0, Calls,
+            () =>
+            {
+                run = _executor.ExecuteAsync(_payload, _ctx, CancellationToken.None);
+                if (run.IsCompleted)
+                    completed++;
+            },
             "generated executor with a pending job");
 
-        next.Should().Be(runs.Length);
-        runs.Should().OnlyContain(r => !r.IsCompleted);
+        completed.Should().Be(0, "the gate is for a run that is still pending when it returns");
         PendingRun.Pending.SetResult();
-        foreach (var run in runs)
-            await run.ConfigureAwait(true);
+        await run.ConfigureAwait(true);
     }
 
     [Fact]
@@ -121,18 +126,23 @@ public sealed class GeneratedExecutorAllocationTests : IDisposable
         // Exact: the handler's task is returned as is, converted without a copy.
         var handler = new PendingHandler();
         var executor = new MediatorJobTypeExecutor<PendingRequest>(new MediatorSerializer(), handler);
-        var runs = new ValueTask[CountGateCalls()];
-        var next = 0;
+        // Every run returns the same pending task, so awaiting the last one covers them all.
+        ValueTask run = default;
+        var completed = 0;
 
         AllocationGate.AssertBudget(
-            0, Calls, () => runs[next++ % runs.Length] = executor.ExecuteAsync(_payload, _ctx, CancellationToken.None),
+            0, Calls,
+            () =>
+            {
+                run = executor.ExecuteAsync(_payload, _ctx, CancellationToken.None);
+                if (run.IsCompleted)
+                    completed++;
+            },
             "MediatorJobTypeExecutor with a pending handler");
 
-        next.Should().Be(runs.Length);
-        runs.Should().OnlyContain(r => !r.IsCompleted);
+        completed.Should().Be(0, "the gate is for a run that is still pending when it returns");
         handler.Pending.SetResult(Unit.Value);
-        foreach (var run in runs)
-            await run.ConfigureAwait(true);
+        await run.ConfigureAwait(true);
     }
 
     [Fact]
@@ -188,15 +198,6 @@ public sealed class GeneratedExecutorAllocationTests : IDisposable
         await executor.ExecuteAsync(_payload, _ctx, CancellationToken.None);
 
         source.GetResultCalls.Should().Be(1, "a completed IValueTaskSource result is consumed before it is dropped");
-    }
-
-    // How many times AllocationGate.AssertBudget calls its action for Calls iterations: counted
-    // rather than assumed, because every call stores one pending task.
-    private static int CountGateCalls()
-    {
-        var calls = 0;
-        AllocationGate.AssertBudget(0, Calls, () => calls++, "counting the gate's calls");
-        return calls;
     }
 
     private sealed class FixedSerializer : IJobSerializer
